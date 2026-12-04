@@ -127,6 +127,17 @@ def _ask_optional(prompt, parser, input_func, output_func):
             output_func(f"  Error: {exc}")
 
 
+def _ask_default(prompt, parser, default, input_func, output_func):
+    while True:
+        text = input_func(prompt)
+        if not text.strip():
+            return default
+        try:
+            return parser(text)
+        except (BillingError, ValueError, InvalidOperation) as exc:
+            output_func(f"  Error: {exc}")
+
+
 def _choose(prompt, items, label, input_func, output_func):
     if not items:
         raise BillingError("Nothing is available to choose from")
@@ -153,24 +164,67 @@ def _matter_label(matter):
     return f"{name} ({detail})"
 
 
-def _entry_label(entry):
+def _entry_row(entry):
     return (
-        f"{entry.work_date} {entry.worker} {entry.role.value} "
-        f"{entry.minutes}m: {entry.description}"
+        f"{entry.work_date.year} | {entry.worker} | {entry.role.value} | "
+        f"{entry.matter.name or 'Matter'} | {entry.minutes}m"
     )
 
 
+def _entry_label(entry):
+    return f"{_entry_row(entry)}: {entry.description}"
+
+
 def _invoice_label(invoice):
-    number = invoice.number or "draft"
-    return f"{number} {invoice.status.value} ({invoice.matter.name or 'matter'})"
+    matter = invoice.matter.name or "Matter"
+    if invoice.status is InvoiceStatus.DRAFT:
+        return f"Draft for {matter}"
+    return f"{invoice.number} {invoice.status.value} ({matter})"
 
 
-def _owner(registry, entry):
-    for invoice in registry.invoices:
-        if invoice.status in (InvoiceStatus.DRAFT, InvoiceStatus.FINALIZED):
-            if any(item.id == entry.id for item in invoice.entries):
-                return invoice
+def _billed_owner(registry, entry):
+    owner = registry.owner_for(entry)
+    if owner is not None and owner.status is InvoiceStatus.FINALIZED:
+        return owner
     return None
+
+
+def _draft_owner(registry, entry):
+    owner = registry.owner_for(entry)
+    if owner is not None and owner.status is InvoiceStatus.DRAFT:
+        return owner
+    return None
+
+
+def _entry_tag(registry, entry):
+    owner = registry.owner_for(entry)
+    if owner is None:
+        return "free"
+    if owner.status is InvoiceStatus.DRAFT:
+        return f"draft: {owner.matter.name}"
+    if owner.status is InvoiceStatus.FINALIZED:
+        return f"billed: {owner.number}"
+    return "free"
+
+
+def _is_free(registry, entry):
+    return registry.owner_for(entry) is None
+
+
+def _show_draft(registry, invoice, output_func):
+    output_func(f"Draft for {invoice.matter.name}:")
+    if invoice.entries:
+        entry = invoice.entries[0]
+        output_func(f"  Worker name: {entry.worker}")
+        output_func(f"  Role: {entry.role.value}")
+        output_func(f"  Matter name: {entry.matter.name}")
+        output_func(f"  Work date: {entry.work_date.isoformat()}")
+        output_func(f"  Time: {entry.minutes} min ({entry.hours:.1f} h)")
+        output_func(f"  Description: {entry.description}")
+    discount = "none" if invoice.discount is None else f"{invoice.discount}%"
+    output_func(f"  Discount: {discount}")
+    output_func(f"  Subtotal: {invoice.subtotal}")
+    output_func(f"  Total: {invoice.total}")
 
 
 def _show_status(registry, matters, entries, output_func):
@@ -183,22 +237,26 @@ def _show_status(registry, matters, entries, output_func):
     if not entries:
         output_func("  (none)")
     for index, entry in enumerate(entries, 1):
-        owner = _owner(registry, entry)
-        where = "free" if owner is None else f"on {owner.number or 'draft'}"
-        output_func(f"  {index}) {_entry_label(entry)} [{where}]")
+        output_func(
+            f"  {index}) {_entry_row(entry)} "
+            f"[{_entry_tag(registry, entry)}]"
+        )
     output_func("Invoices:")
     if not registry.invoices:
         output_func("  (none)")
     for index, invoice in enumerate(registry.invoices, 1):
-        number = invoice.number or "(draft)"
         output_func(
-            f"  {index}) {number} {invoice.status.value} "
-            f"total={invoice.total} matter={invoice.matter.name or 'Matter'}"
+            f"  {index}) {_invoice_label(invoice)} total={invoice.total}"
         )
 
 
 def _create_matter(registry, matters, kind, input_func, output_func):
-    name = input_func("Matter name (optional): ").strip()
+    name = _ask(
+        "Matter name: ",
+        lambda text: parse_text(text, "Matter name"),
+        input_func,
+        output_func,
+    )
     flat_fee = None
     if kind is MatterKind.FLAT_FEE:
         flat_fee = _ask(
@@ -262,70 +320,92 @@ def _record_entry(registry, matters, entries, input_func, output_func):
     output_func(f"Recorded time entry #{len(entries)}.")
 
 
-def _create_invoice(registry, matters, input_func, output_func):
-    matter = _choose(
-        "Matter number: ", matters, _matter_label, input_func, output_func
-    )
-    registry.create_invoice(matter)
-    output_func(f"Created draft invoice #{len(registry.invoices)}.")
+def _modify_time_entry(registry, entries, input_func, output_func):
+    if not entries:
+        raise BillingError("No time entries exist; record one with option 3 first")
+    for index, item in enumerate(entries, 1):
+        output_func(
+            f"  {index}) {_entry_label(item)} [{_entry_tag(registry, item)}]"
+        )
 
+    def parse_index(text):
+        value = int(text.strip())
+        if not 1 <= value <= len(entries):
+            raise ValidationError(
+                f"Choose a number between 1 and {len(entries)}"
+            )
+        candidate = entries[value - 1]
+        if _billed_owner(registry, candidate) is not None:
+            raise ValidationError(
+                "That entry is billed on a finalized invoice and cannot be "
+                "modified"
+            )
+        return value
 
-def _add_entry(registry, entries, input_func, output_func):
-    drafts = [
-        invoice
-        for invoice in registry.invoices
-        if invoice.status is InvoiceStatus.DRAFT
+    entry = entries[
+        _ask("Entry number: ", parse_index, input_func, output_func) - 1
     ]
-    invoice = _choose(
-        "Draft invoice number: ",
-        drafts,
-        _invoice_label,
+    owner = _draft_owner(registry, entry)
+    if owner is not None:
+        output_func(
+            f"This entry is used by the draft for {owner.matter.name}. "
+            "Modifying it will replace the entry in that draft."
+        )
+        if not _ask(
+            "Continue? [y/N]: ",
+            parse_yes_no,
+            input_func,
+            output_func,
+        ):
+            output_func("Entry unchanged.")
+            return
+
+    worker = _ask_default(
+        f"Worker name [{entry.worker}]: ",
+        lambda text: parse_text(text, "Worker name"),
+        entry.worker,
         input_func,
         output_func,
     )
-    eligible = [
-        entry
-        for entry in entries
-        if entry.matter is invoice.matter
-        and entry.id not in registry.claimed_entry_ids
-    ]
-    if not eligible:
-        raise BillingError("No free entries exist for that invoice's matter")
-    entry = _choose(
-        "Entry number: ",
-        eligible,
-        _entry_label,
+    role = _ask_default(
+        f"Role [1=Partner, 2=Associate, 3=Paralegal] "
+        f"[{entry.role.value}]: ",
+        parse_role,
+        entry.role,
         input_func,
         output_func,
     )
-    invoice.add_entry(entry)
-    output_func("Added entry to draft invoice.")
-
-
-def _set_discount(registry, input_func, output_func):
-    drafts = [
-        invoice
-        for invoice in registry.invoices
-        if invoice.status is InvoiceStatus.DRAFT
-    ]
-    invoice = _choose(
-        "Draft invoice number: ",
-        drafts,
-        _invoice_label,
+    work_date = _ask_default(
+        f"Work date (YYYY-MM-DD) [{entry.work_date.isoformat()}]: ",
+        lambda text: parse_date(text, name="Work date"),
+        entry.work_date,
         input_func,
         output_func,
     )
-    percentage = _ask_optional(
-        "Discount percent (blank to clear): ",
-        parse_discount,
+    minutes = _ask_default(
+        f"Minutes [{entry.minutes}]: ",
+        parse_minutes,
+        entry.minutes,
         input_func,
         output_func,
     )
-    invoice.set_discount(percentage)
-    output_func("Discount updated.")
+    description = _ask_default(
+        f"Description [{entry.description}]: ",
+        lambda text: parse_text(text, "Description"),
+        entry.description,
+        input_func,
+        output_func,
+    )
+    replacement = TimeEntry(
+        worker, role, entry.matter, work_date, minutes, description
+    )
+    if owner is not None:
+        registry.replace_entry(owner, entry, replacement)
+    entries[entries.index(entry)] = replacement
+    output_func("Modified time entry; old entry replaced.")
 
 
-def _finalize(registry, input_func, output_func):
+def _finalize_draft(registry, input_func, output_func):
     drafts = [
         invoice
         for invoice in registry.invoices
@@ -349,6 +429,169 @@ def _finalize(registry, input_func, output_func):
         f"Finalized {invoice.number}: subtotal={invoice.subtotal} "
         f"discount={invoice.discount_amount} total={invoice.total}"
     )
+
+
+def _create_draft_invoice(registry, entries, input_func, output_func):
+    if not entries:
+        raise BillingError(
+            "No time entries exist; record one with option 3 first"
+        )
+    for index, entry in enumerate(entries, 1):
+        output_func(
+            f"  {index}) {_entry_row(entry)} [{_entry_tag(registry, entry)}]"
+        )
+
+    def parse_index(text):
+        value = int(text.strip())
+        if not 1 <= value <= len(entries):
+            raise ValidationError(
+                f"Choose a number between 1 and {len(entries)}"
+            )
+        candidate = entries[value - 1]
+        if registry.owner_for(candidate) is not None:
+            raise ValidationError(
+                "That entry is already used in an active invoice and cannot "
+                "be selected"
+            )
+        return value
+
+    entry = entries[
+        _ask("Entry number: ", parse_index, input_func, output_func) - 1
+    ]
+    apply_discount = _ask(
+        "Apply a discount? [y/N]: ",
+        parse_yes_no,
+        input_func,
+        output_func,
+    )
+    discount = None
+    if apply_discount:
+        discount = _ask(
+            "Discount percent (0-100): ",
+            parse_discount,
+            input_func,
+            output_func,
+        )
+    invoice = registry.create_invoice(entry.matter)
+    invoice.add_entry(entry)
+    invoice.set_discount(discount)
+    output_func(
+        f"Created draft invoice for {entry.matter.name or 'Matter'}."
+    )
+
+
+def _modify_draft_invoice(registry, entries, input_func, output_func):
+    drafts = [
+        invoice
+        for invoice in registry.invoices
+        if invoice.status is InvoiceStatus.DRAFT
+    ]
+    invoice = _choose(
+        "Draft invoice number: ",
+        drafts,
+        _invoice_label,
+        input_func,
+        output_func,
+    )
+    if not invoice.entries:
+        raise BillingError("That draft has no entry to modify")
+    original = invoice.entries[0]
+    _show_draft(registry, invoice, output_func)
+    billed = _billed_owner(registry, original)
+    if billed is not None:
+        output_func(
+            f"This draft's entry is billed on {billed.number}; "
+            "the draft is read-only."
+        )
+        while True:
+            output_func("1) Save unchanged as new draft\n0) Cancel")
+            choice = input_func("Choose: ").strip()
+            if choice == "0":
+                output_func("Draft unchanged.")
+                return
+            if choice == "1":
+                replacement = registry.replace_draft(
+                    invoice, (original,), invoice.discount
+                )
+                output_func(
+                    f"Saved new draft for "
+                    f"{replacement.matter.name or 'Matter'}."
+                )
+                return
+            output_func("  Error: choose 0 or 1.")
+
+    working_entry = original
+    working_discount = invoice.discount
+    while True:
+        output_func(
+            f"\nStaged entry: {_entry_row(working_entry)}; "
+            f"discount={working_discount}"
+        )
+        output_func(
+            "1) Set/change discount\n"
+            "2) Remove discount\n"
+            "3) Replace entry worker/role/minutes\n"
+            "4) Save as new draft\n"
+            "0) Cancel"
+        )
+        choice = input_func("Choose: ").strip()
+        if choice == "0":
+            output_func("Draft unchanged.")
+            return
+        if choice == "1":
+            working_discount = _ask(
+                "Discount percent (0-100): ",
+                parse_discount,
+                input_func,
+                output_func,
+            )
+        elif choice == "2":
+            working_discount = None
+            output_func("Discount removed.")
+        elif choice == "3":
+            worker = _ask_default(
+                f"Worker name [{working_entry.worker}]: ",
+                lambda text: parse_text(text, "Worker name"),
+                working_entry.worker,
+                input_func,
+                output_func,
+            )
+            role = _ask_default(
+                f"Role [1=Partner, 2=Associate, 3=Paralegal] "
+                f"[{working_entry.role.value}]: ",
+                parse_role,
+                working_entry.role,
+                input_func,
+                output_func,
+            )
+            minutes = _ask_default(
+                f"Minutes [{working_entry.minutes}]: ",
+                parse_minutes,
+                working_entry.minutes,
+                input_func,
+                output_func,
+            )
+            working_entry = TimeEntry(
+                worker,
+                role,
+                working_entry.matter,
+                working_entry.work_date,
+                minutes,
+                working_entry.description,
+            )
+            output_func("Entry replacement staged.")
+        elif choice == "4":
+            replacement = registry.replace_draft(
+                invoice, (working_entry,), working_discount
+            )
+            if working_entry is not original:
+                if original in entries:
+                    entries.remove(original)
+                entries.append(working_entry)
+            output_func(f"Saved new draft for {replacement.matter.name}.")
+            return
+        else:
+            output_func("  Error: choose 0-4.")
 
 
 def _void(registry, input_func, output_func):
@@ -385,7 +628,7 @@ def _discard(registry, input_func, output_func):
         preview = registry.preview_discard(invoice)
         output_func(
             f"Discard preview: {preview.entry_count} "
-            f"entr{'y' if preview.entry_count == 1 else 'ies'} would be released."
+            f"entr{'y' if preview.entry_count == 1 else 'ies'} in this draft."
         )
         for entry in preview.entries:
             output_func(f"  - {_entry_label(entry)}")
@@ -397,7 +640,7 @@ def _discard(registry, input_func, output_func):
         )
         if confirm:
             registry.commit_discard(preview.token)
-            output_func("Discarded draft; entries released.")
+            output_func("Discarded draft; its entries are free to use again.")
         else:
             output_func("Kept draft; nothing changed.")
         return
@@ -415,10 +658,10 @@ def run_interactive(input_func=input, output_func=print):
             "\n1) Create hourly matter\n"
             "2) Create flat-fee matter\n"
             "3) Record time entry\n"
-            "4) Create invoice\n"
-            "5) Add entry to invoice\n"
-            "6) Set/clear discount\n"
-            "7) Finalize invoice\n"
+            "4) Modify time entry\n"
+            "5) Create invoice\n"
+            "6) Create draft invoice\n"
+            "7) Modify draft invoice\n"
             "8) Void invoice\n"
             "9) Discard draft\n"
             "10) Show status\n"
@@ -446,13 +689,15 @@ def run_interactive(input_func=input, output_func=print):
                     registry, matters, entries, input_func, output_func
                 )
             elif choice == "4":
-                _create_invoice(registry, matters, input_func, output_func)
+                _modify_time_entry(registry, entries, input_func, output_func)
             elif choice == "5":
-                _add_entry(registry, entries, input_func, output_func)
+                _finalize_draft(registry, input_func, output_func)
             elif choice == "6":
-                _set_discount(registry, input_func, output_func)
+                _create_draft_invoice(registry, entries, input_func, output_func)
             elif choice == "7":
-                _finalize(registry, input_func, output_func)
+                _modify_draft_invoice(
+                    registry, entries, input_func, output_func
+                )
             elif choice == "8":
                 _void(registry, input_func, output_func)
             elif choice == "9":

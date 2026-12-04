@@ -138,7 +138,7 @@ def _case_hourly_happy_path(r):
 
 
 def _case_time_rounding(r):
-    matter = Matter(MatterKind.HOURLY)
+    matter = Matter(MatterKind.HOURLY, "Hourly matter")
     expected = {
         1: (1, D("0.1")),
         6: (1, D("0.1")),
@@ -154,7 +154,7 @@ def _case_time_rounding(r):
         r.check(f"{minutes} min hours", entry.hours, hours)
 
     registry = BillingRegistry()
-    short_matter = Matter(MatterKind.HOURLY)
+    short_matter = Matter(MatterKind.HOURLY, "Hourly matter")
     invoice = registry.create_invoice(short_matter)
     invoice.add_entry(
         TimeEntry("Dana", Role.PARALEGAL, short_matter, date(2026, 1, 1), 1, "Call")
@@ -169,7 +169,9 @@ def _case_time_rounding(r):
 def _case_money_rounding(r):
     registry = BillingRegistry()
     matter = Matter(
-        MatterKind.HOURLY, rate_overrides={Role.PARALEGAL: D("120.05")}
+        MatterKind.HOURLY,
+        "Money matter",
+        rate_overrides={Role.PARALEGAL: D("120.05")},
     )
     invoice = registry.create_invoice(matter)
     for _ in range(3):
@@ -183,8 +185,13 @@ def _case_money_rounding(r):
     r.check("subtotal sums rounded lines", invoice.subtotal, D("36.03"))
 
     small_registry = BillingRegistry()
-    small_matter = Matter(MatterKind.FLAT_FEE, flat_fee=D("0.01"))
+    small_matter = Matter(MatterKind.FLAT_FEE, "Small flat", flat_fee=D("0.01"))
     small_invoice = small_registry.create_invoice(small_matter)
+    small_invoice.add_entry(
+        TimeEntry(
+            "Sam", Role.PARALEGAL, small_matter, date(2026, 1, 1), 1, "Call"
+        )
+    )
     small_invoice.set_discount(D("50"))
     small_invoice.finalize(on=date(2026, 1, 1))
     r.check("half-cent discount", small_invoice.discount_amount, D("0.01"))
@@ -213,19 +220,35 @@ def _case_flat_fee(r):
     r.check("flat total", invoice.total, D("2700.00"))
     r.check("flat number", invoice.number, "INV-2026-0001")
 
+    second_matter = Matter(
+        MatterKind.FLAT_FEE, flat_fee=D("2500"), name="Second flat"
+    )
+    second_invoice = registry.create_invoice(second_matter)
+    second_invoice.add_entry(
+        TimeEntry(
+            "Dana", Role.PARTNER, second_matter, date(2026, 6, 5), 15, "Call"
+        )
+    )
+    second_invoice.finalize(on=date(2026, 6, 5))
+    r.check("second flat subtotal", second_invoice.subtotal, D("2500"))
+    r.check("second flat total", second_invoice.total, D("2500"))
+    r.check("second flat number", second_invoice.number, "INV-2026-0002")
+
     zero_matter = Matter(
-        MatterKind.FLAT_FEE, flat_fee=D("2500"), name="Zero-entry flat"
+        MatterKind.FLAT_FEE, flat_fee=D("1500"), name="Zero-entry flat"
     )
     zero_invoice = registry.create_invoice(zero_matter)
-    zero_invoice.finalize(on=date(2026, 6, 5))
-    r.check("zero-entry subtotal", zero_invoice.subtotal, D("2500"))
-    r.check("zero-entry total", zero_invoice.total, D("2500"))
-    r.check("zero-entry number", zero_invoice.number, "INV-2026-0002")
+    r.check_raises(
+        "zero-entry flat refused",
+        lambda: zero_invoice.finalize(on=date(2026, 6, 6)),
+        BillingRuleError,
+    )
+    r.check("zero-entry draft unchanged", zero_invoice.status, InvoiceStatus.DRAFT)
 
 
 def _case_void_and_rebill(r):
     registry = BillingRegistry()
-    matter = Matter(MatterKind.HOURLY)
+    matter = Matter(MatterKind.HOURLY, "Hourly matter")
     work = TimeEntry(
         "Dana", Role.PARTNER, matter, date(2026, 6, 1), 60, "Draft motion"
     )
@@ -247,7 +270,7 @@ def _case_void_and_rebill(r):
 
 def _case_double_billing(r):
     registry = BillingRegistry()
-    matter = Matter(MatterKind.HOURLY)
+    matter = Matter(MatterKind.HOURLY, "Hourly matter")
     work = TimeEntry(
         "Dana", Role.PARTNER, matter, date(2026, 6, 1), 60, "Draft motion"
     )
@@ -255,6 +278,7 @@ def _case_double_billing(r):
     second = registry.create_invoice(matter)
     first.add_entry(work)
 
+    r.check("draft claims its entry", work.id in registry.claimed_entry_ids, True)
     r.check_raises(
         "second active invoice refuses",
         lambda: second.add_entry(work),
@@ -263,14 +287,23 @@ def _case_double_billing(r):
     r.check("second stays empty", second.entries, ())
 
     first.finalize(on=date(2026, 6, 1))
+    r.check_raises(
+        "second still refuses after finalization",
+        lambda: second.add_entry(work),
+        BillingRuleError,
+    )
+
     registry.void(first)
+    r.check("void releases claim", work.id in registry.claimed_entry_ids, False)
     second.add_entry(work)
     r.check("second accepts after void", second.entries, (work,))
+    second.finalize(on=date(2026, 6, 2))
+    r.check("second finalizes after void", second.number, "INV-2026-0002")
 
 
 def _case_immutability_and_rate_snapshot(r):
     registry = BillingRegistry()
-    matter = Matter(MatterKind.HOURLY)
+    matter = Matter(MatterKind.HOURLY, "Hourly matter")
     invoice = registry.create_invoice(matter)
     invoice.add_entry(
         TimeEntry(
@@ -316,7 +349,7 @@ def _case_immutability_and_rate_snapshot(r):
 
 def _case_numbering(r):
     registry = BillingRegistry()
-    matter = Matter(MatterKind.HOURLY)
+    matter = Matter(MatterKind.HOURLY, "Hourly matter")
     first = registry.create_invoice(matter)
     first.add_entry(
         TimeEntry("Dana", Role.PARTNER, matter, date(2026, 12, 31), 60, "One")
@@ -342,12 +375,21 @@ def _case_numbering(r):
 
 def _case_flat_fee_uniqueness(r):
     registry = BillingRegistry()
-    matter = Matter(MatterKind.FLAT_FEE, flat_fee=D("1000"))
+    matter = Matter(MatterKind.FLAT_FEE, "Flat matter", flat_fee=D("1000"))
+    work = TimeEntry(
+        "Dana", Role.PARTNER, matter, date(2026, 1, 1), 30, "Work"
+    )
     first = registry.create_invoice(matter)
+    first.add_entry(work)
     first.finalize(on=date(2026, 1, 1))
     r.check("first flat number", first.number, "INV-2026-0001")
 
     second = registry.create_invoice(matter)
+    second.add_entry(
+        TimeEntry(
+            "Dana", Role.PARTNER, matter, date(2026, 1, 2), 15, "More work"
+        )
+    )
     r.check_raises(
         "second flat refused",
         lambda: second.finalize(on=date(2026, 1, 2)),
@@ -363,7 +405,13 @@ def _case_flat_fee_uniqueness(r):
     matter_a = Matter(MatterKind.FLAT_FEE, flat_fee=D("1000"), name="A")
     matter_b = Matter(MatterKind.FLAT_FEE, flat_fee=D("1000"), name="B")
     invoice_a = other_registry.create_invoice(matter_a)
+    invoice_a.add_entry(
+        TimeEntry("Dana", Role.PARTNER, matter_a, date(2026, 2, 1), 15, "A")
+    )
     invoice_b = other_registry.create_invoice(matter_b)
+    invoice_b.add_entry(
+        TimeEntry("Dana", Role.PARTNER, matter_b, date(2026, 2, 1), 15, "B")
+    )
     invoice_a.finalize(on=date(2026, 2, 1))
     invoice_b.finalize(on=date(2026, 2, 1))
     r.check("same fee different matter A", invoice_a.number, "INV-2026-0001")
@@ -372,7 +420,7 @@ def _case_flat_fee_uniqueness(r):
 
 def _case_discards(r):
     registry = BillingRegistry()
-    matter = Matter(MatterKind.HOURLY)
+    matter = Matter(MatterKind.HOURLY, "Hourly matter")
 
     empty = registry.create_invoice(matter)
     registry.discard(empty)
@@ -425,7 +473,7 @@ def _case_discards(r):
 
 
 def _case_validation(r):
-    matter = Matter(MatterKind.HOURLY)
+    matter = Matter(MatterKind.HOURLY, "Hourly matter")
     discount_registry = BillingRegistry()
     discount_invoice = discount_registry.create_invoice(matter)
 
@@ -474,21 +522,25 @@ def _case_validation(r):
             "discount above 100",
             lambda: discount_invoice.set_discount(D("101")),
         ),
-        ("flat fee missing", lambda: Matter(MatterKind.FLAT_FEE)),
+        ("flat fee missing", lambda: Matter(MatterKind.FLAT_FEE, "Flat matter")),
         (
             "flat fee zero",
-            lambda: Matter(MatterKind.FLAT_FEE, flat_fee=D("0")),
+            lambda: Matter(MatterKind.FLAT_FEE, "Flat matter", flat_fee=D("0")),
         ),
         (
             "override zero",
             lambda: Matter(
-                MatterKind.HOURLY, rate_overrides={Role.PARTNER: D("0")}
+                MatterKind.HOURLY,
+                "Override test",
+                rate_overrides={Role.PARTNER: D("0")},
             ),
         ),
         (
             "override negative",
             lambda: Matter(
-                MatterKind.HOURLY, rate_overrides={Role.PARTNER: D("-1")}
+                MatterKind.HOURLY,
+                "Override test",
+                rate_overrides={Role.PARTNER: D("-1")},
             ),
         ),
     ]
@@ -498,7 +550,7 @@ def _case_validation(r):
 
 def _case_entry_replacement(r):
     registry = BillingRegistry()
-    matter = Matter(MatterKind.HOURLY)
+    matter = Matter(MatterKind.HOURLY, "Hourly matter")
     invoice = registry.create_invoice(matter)
     wrong = TimeEntry(
         "Dana", Role.PARTNER, matter, date(2026, 7, 1), 60, "Wrong entry"
@@ -521,6 +573,32 @@ def _case_entry_replacement(r):
     r.check("removed entry reusable", other.entries, (wrong,))
 
 
+def _case_replace_draft(r):
+    registry = BillingRegistry()
+    matter = Matter(MatterKind.HOURLY, "Hourly matter")
+    original = TimeEntry(
+        "Dana", Role.PARTNER, matter, date(2026, 8, 1), 60, "Original"
+    )
+    draft = registry.create_invoice(matter)
+    draft.add_entry(original)
+    draft.set_discount(D("10"))
+
+    replacement_entry = TimeEntry(
+        "Dana", Role.ASSOCIATE, matter, date(2026, 8, 1), 30, "Corrected"
+    )
+    new_draft = registry.replace_draft(
+        draft, (replacement_entry,), D("5")
+    )
+
+    r.check("old draft discarded", draft.status, InvoiceStatus.DISCARDED)
+    r.check("old draft removed", draft in registry.invoices, False)
+    r.check("new draft present", new_draft in registry.invoices, True)
+    r.check("new draft entry", new_draft.entries, (replacement_entry,))
+    r.check("new draft discount", new_draft.discount, D("5"))
+    r.check("new draft subtotal", new_draft.subtotal, D("125.00"))
+    r.check("new draft total", new_draft.total, D("118.75"))
+
+
 CASES = [
     ("Hourly happy path with roles and discount", _case_hourly_happy_path),
     ("Time rounding", _case_time_rounding),
@@ -534,6 +612,7 @@ CASES = [
     ("Drafts and discards", _case_discards),
     ("Validation failures", _case_validation),
     ("Entry replacement on a draft", _case_entry_replacement),
+    ("Replace a draft with a new draft object", _case_replace_draft),
 ]
 
 

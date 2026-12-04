@@ -35,11 +35,13 @@ def entry(
 
 
 def hourly(**kwargs):
-    return Matter(MatterKind.HOURLY, **kwargs)
+    name = kwargs.pop("name", "Matter")
+    return Matter(MatterKind.HOURLY, name, **kwargs)
 
 
 def flat(fee=D("5000"), **kwargs):
-    return Matter(MatterKind.FLAT_FEE, flat_fee=fee, **kwargs)
+    name = kwargs.pop("name", "Matter")
+    return Matter(MatterKind.FLAT_FEE, name, flat_fee=fee, **kwargs)
 
 
 def draft(registry, matter):
@@ -101,6 +103,7 @@ def test_discount_half_cent_rounds_up_and_total_reconciles():
     matter = flat(D("0.01"))
     registry = BillingRegistry()
     invoice = draft(registry, matter)
+    invoice.add_entry(entry(matter))
     invoice.set_discount(D("50"))
     invoice.finalize(on=date(2026, 1, 1))
 
@@ -159,12 +162,12 @@ def test_discount_bounds_are_inclusive(good):
 @pytest.mark.parametrize("bad", [None, 0, -5, 100.0, D("1.001")])
 def test_flat_fee_matter_requires_a_valid_fee(bad):
     with pytest.raises(ValidationError):
-        Matter(MatterKind.FLAT_FEE, flat_fee=bad)
+        Matter(MatterKind.FLAT_FEE, "Matter", flat_fee=bad)
 
 
 def test_hourly_matter_must_not_have_a_flat_fee():
     with pytest.raises(ValidationError):
-        Matter(MatterKind.HOURLY, flat_fee=D("100"))
+        Matter(MatterKind.HOURLY, "Matter", flat_fee=D("100"))
 
 
 @pytest.mark.parametrize(
@@ -185,6 +188,14 @@ def test_work_date_must_be_a_date_not_a_datetime():
 def test_worker_name_is_required():
     with pytest.raises(ValidationError):
         TimeEntry("   ", Role.PARTNER, hourly(), date(2026, 1, 5), 1, "Work")
+
+
+def test_matter_name_is_required_and_trimmed():
+    with pytest.raises(ValidationError):
+        Matter(MatterKind.HOURLY, "")
+    with pytest.raises(ValidationError):
+        Matter(MatterKind.HOURLY, "   ")
+    assert Matter(MatterKind.HOURLY, "  Named matter  ").name == "Named matter"
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +315,9 @@ def test_failed_flat_fee_finalization_does_not_consume_a_number():
     registry = BillingRegistry()
     matter = flat()
     first = draft(registry, matter)
+    first.add_entry(entry(matter))
     second = draft(registry, matter)
+    second.add_entry(entry(matter))
 
     first.finalize(on=date(2026, 1, 1))
     with pytest.raises(FlatFeeAlreadyInvoiced):
@@ -329,14 +342,20 @@ def test_entry_can_only_be_on_one_active_invoice():
     second = draft(registry, matter)
 
     first.add_entry(work)
+    assert work.id in registry.claimed_entry_ids
     with pytest.raises(BillingRuleError):
         second.add_entry(work)
     assert second.entries == ()
 
     first.finalize(on=date(2026, 1, 1))
+    with pytest.raises(BillingRuleError):
+        second.add_entry(work)
+
     registry.void(first)
+    assert work.id not in registry.claimed_entry_ids
     second.add_entry(work)
-    assert second.entries == (work,)
+    second.finalize(on=date(2026, 1, 2))
+    assert second.number == "INV-2026-0002"
 
 
 def test_same_entry_cannot_be_added_twice():
@@ -431,6 +450,7 @@ def test_second_flat_fee_invoice_is_refused_and_losing_draft_is_untouched():
     registry = BillingRegistry()
     matter = flat()
     first = draft(registry, matter)
+    first.add_entry(entry(matter))
     first.finalize(on=date(2026, 1, 1))
 
     work = entry(matter)
@@ -451,8 +471,10 @@ def test_flat_fee_uniqueness_is_per_matter_not_per_amount():
     second_matter = flat(D("1000"))
 
     first = draft(registry, first_matter)
+    first.add_entry(entry(first_matter))
     first.finalize(on=date(2026, 1, 1))
     second = draft(registry, second_matter)
+    second.add_entry(entry(second_matter))
     second.finalize(on=date(2026, 1, 1))
 
     assert first.number == "INV-2026-0001"
@@ -483,6 +505,7 @@ def test_flat_fee_discount_applies_to_the_fee():
     registry = BillingRegistry()
     matter = flat(D("5000"))
     invoice = draft(registry, matter)
+    invoice.add_entry(entry(matter))
     invoice.set_discount(D("10"))
     invoice.finalize(on=date(2026, 1, 1))
 
@@ -491,11 +514,11 @@ def test_flat_fee_discount_applies_to_the_fee():
     assert invoice.total == D("4500")
 
 
-def test_flat_fee_invoice_may_have_no_entries():
+def test_flat_fee_invoice_needs_at_least_one_entry():
     registry = BillingRegistry()
     invoice = draft(registry, flat(D("2500")))
-    invoice.finalize(on=date(2026, 1, 1))
-    assert invoice.total == D("2500")
+    with pytest.raises(BillingRuleError):
+        invoice.finalize(on=date(2026, 1, 1))
 
 
 def test_hourly_invoice_needs_at_least_one_entry():
@@ -531,6 +554,7 @@ def test_draft_with_entries_requires_confirmation_and_changes_nothing():
 
     assert invoice.status is InvoiceStatus.DRAFT
     assert work.id in registry.claimed_entry_ids
+    assert invoice.entries == (work,)
 
 
 def test_preview_and_commit_release_entries():
@@ -568,6 +592,7 @@ def test_stale_preview_is_refused_and_changes_nothing():
         registry.commit_discard(preview.token)
 
     assert invoice.status is InvoiceStatus.DRAFT
+    assert extra in invoice.entries
     assert extra.id in registry.claimed_entry_ids
     with pytest.raises(UnknownDiscardToken):
         registry.commit_discard(preview.token)
@@ -585,7 +610,9 @@ def test_discard_token_is_single_use():
 
 def test_only_drafts_can_be_previewed_or_discarded():
     registry = BillingRegistry()
-    invoice = draft(registry, flat())
+    matter = flat()
+    invoice = draft(registry, matter)
+    invoice.add_entry(entry(matter))
     invoice.finalize(on=date(2026, 1, 1))
 
     with pytest.raises(InvalidDiscardState):
@@ -625,3 +652,60 @@ def test_happy_path_records_bills_finalizes_and_voids():
 
     assert replacement.number == "INV-2026-0002"
     assert replacement.total == D("426.60")
+
+# ---------------------------------------------------------------------------
+# Draft replacement
+# ---------------------------------------------------------------------------
+
+
+def test_replace_draft_creates_a_new_draft_and_removes_the_old():
+    registry = BillingRegistry()
+    matter = hourly()
+    original = entry(matter, minutes=60, role=Role.PARTNER)
+    old = draft(registry, matter)
+    old.add_entry(original)
+    old.set_discount(D("10"))
+
+    replacement = entry(matter, minutes=30, role=Role.ASSOCIATE)
+    new = registry.replace_draft(old, (replacement,), D("5"))
+
+    assert old.status is InvoiceStatus.DISCARDED
+    assert old not in registry.invoices
+    assert new in registry.invoices
+    assert new.entries == (replacement,)
+    assert new.discount == D("5")
+    assert new.subtotal == D("125.00")
+    assert new.discount_amount == D("6.25")
+    assert new.total == D("118.75")
+    assert original.id not in registry.claimed_entry_ids
+    assert replacement.id in registry.claimed_entry_ids
+
+
+def test_replace_draft_requires_at_least_one_entry():
+    registry = BillingRegistry()
+    matter = hourly()
+    old = draft(registry, matter)
+    old.add_entry(entry(matter))
+
+    with pytest.raises(BillingRuleError):
+        registry.replace_draft(old, (), None)
+
+    assert old.status is InvoiceStatus.DRAFT
+    assert old in registry.invoices
+
+def test_replace_entry_in_place_transfers_the_claim():
+    registry = BillingRegistry()
+    matter = hourly()
+    original = entry(matter)
+    draft = registry.create_invoice(matter)
+    draft.add_entry(original)
+
+    replacement = TimeEntry(
+        "Dana", Role.PARTNER, matter, date(2026, 1, 5), 60, "Corrected"
+    )
+    registry.replace_entry(draft, original, replacement)
+
+    assert draft.entries == (replacement,)
+    assert original.id not in registry.claimed_entry_ids
+    assert replacement.id in registry.claimed_entry_ids
+    assert registry.owner_for(replacement) is draft

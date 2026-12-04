@@ -7,10 +7,12 @@ from .validators import _money, _role
 
 
 class Matter:
-    def __init__(self, kind, *, flat_fee=None, rate_overrides=None, name=""):
+    def __init__(self, kind, name, *, flat_fee=None, rate_overrides=None):
         if not isinstance(kind, MatterKind):
             raise ValidationError(f"Unknown matter kind: {kind!r}")
-        self._kind, self.name = kind, name
+        if not isinstance(name, str) or not name.strip():
+            raise ValidationError("A matter name is required")
+        self._kind, self.name = kind, name.strip()
         if kind is MatterKind.FLAT_FEE:
             if flat_fee is None:
                 raise ValidationError("A flat-fee matter requires a flat fee")

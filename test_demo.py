@@ -6,8 +6,8 @@ def test_demo_runs_all_cases_and_self_checks():
     run_demo(output_func=output.append)
     text = "\n".join(output)
 
-    assert len(CASES) == 12
-    assert "12/12 cases passed" in text
+    assert len(CASES) == 13
+    assert "13/13 cases passed" in text
     assert "FAIL" not in text
     assert "PASS" in text
 

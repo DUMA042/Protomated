@@ -101,10 +101,8 @@ def test_interactive_happy_path():
         [
             "1", "Acme", "", "", "",
             "3", "1", "Dana", "1", "2026-06-01", "60", "Draft motion",
-            "4", "1",
-            "5", "1", "1",
-            "6", "1", "10",
-            "7", "1", "2026-06-02",
+            "6", "1", "y", "10",
+            "5", "1", "2026-06-02",
             "10",
             "0",
         ]
@@ -112,11 +110,12 @@ def test_interactive_happy_path():
 
     assert "Created hourly matter #1." in text
     assert "Recorded time entry #1." in text
+    assert "Created draft invoice for Acme." in text
     assert (
         "Finalized INV-2026-0001: subtotal=400.00 "
         "discount=40.00 total=360.00"
     ) in text
-    assert "INV-2026-0001 finalized total=360.00" in text
+    assert "billed: INV-2026-0001" in text
     assert "Goodbye." in text
 
 
@@ -135,23 +134,117 @@ def test_interactive_reprompts_after_invalid_minutes():
     assert "7m" in text
 
 
-def test_interactive_discard_confirmation_releases_entries():
+def test_interactive_modifies_a_free_entry():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-06-01", "60", "Draft motion",
+            "4", "1", "Dana2", "2", "", "30", "Corrected",
+            "10",
+            "0",
+        ]
+    )
+
+    assert "Modified time entry; old entry replaced." in text
+    assert "Dana2 | Associate | M | 30m" in text
+
+
+def test_interactive_billed_entry_cannot_be_selected_for_a_draft():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-01-01", "60", "First",
+            "3", "1", "Riley", "2", "2026-01-01", "30", "Second",
+            "6", "1", "n",
+            "5", "1", "2026-01-02",
+            "6", "1", "2", "n",
+            "10",
+            "0",
+        ]
+    )
+
+    assert (
+        "Error: That entry is already used in an active invoice and cannot be "
+        "selected"
+    ) in text
+    assert "billed: INV-2026-0001" in text
+    assert "draft: M" in text
+
+
+def test_interactive_modify_draft_replaces_entry_and_saves_new_draft():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-01-01", "60", "Work",
+            "6", "1", "n",
+            "7", "1", "3", "", "2", "30", "4",
+            "5", "1", "2026-01-02",
+            "10",
+            "0",
+        ]
+    )
+
+    assert "Entry replacement staged." in text
+    assert "Saved new draft for M." in text
+    assert "Finalized INV-2026-0001" in text
+    assert "total=125.00" in text
+    assert "free" in text
+
+
+def test_interactive_entry_on_a_draft_cannot_join_another_draft():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-01-01", "60", "First",
+            "3", "1", "Riley", "2", "2026-01-01", "30", "Second",
+            "6", "1", "n",
+            "6", "1", "2", "n",
+            "10",
+            "0",
+        ]
+    )
+
+    assert (
+        "Error: That entry is already used in an active invoice and cannot be "
+        "selected"
+    ) in text
+    assert "draft: M" in text
+
+
+def test_interactive_void_releases_entry_for_a_new_draft():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-01-01", "60", "Work",
+            "6", "1", "n",
+            "5", "1", "2026-01-02",
+            "8", "1",
+            "6", "1", "n",
+            "10",
+            "0",
+        ]
+    )
+
+    assert "Voided INV-2026-0001; entries released." in text
+    assert text.count("Created draft invoice for M.") == 2
+    assert "draft: M" in text
+
+
+def test_interactive_discard_confirmation_keeps_entries_usable():
     text = run_scripted(
         [
             "1", "M", "", "", "",
             "3", "1", "Dana", "1", "2026-01-01", "6", "Work",
-            "4", "1",
-            "5", "1", "1",
+            "6", "1", "n",
             "9", "1", "y",
             "10",
             "0",
         ]
     )
 
-    assert "Discard preview: 1 entry would be released." in text
-    assert "Discarded draft; entries released." in text
+    assert "Discard preview: 1 entry in this draft." in text
+    assert "Discarded draft; its entries are free to use again." in text
     assert "[free]" in text
-    assert "Invoices:\n  (none)" in text
 
 
 def test_interactive_discard_refusal_keeps_the_draft():
@@ -159,8 +252,7 @@ def test_interactive_discard_refusal_keeps_the_draft():
         [
             "1", "M", "", "", "",
             "3", "1", "Dana", "1", "2026-01-01", "6", "Work",
-            "4", "1",
-            "5", "1", "1",
+            "6", "1", "n",
             "9", "1", "n",
             "10",
             "0",
@@ -168,7 +260,7 @@ def test_interactive_discard_refusal_keeps_the_draft():
     )
 
     assert "Kept draft; nothing changed." in text
-    assert "[on draft]" in text
+    assert "[draft: M]" in text
 
 
 def test_interactive_exits_cleanly_on_eof():
@@ -179,3 +271,49 @@ def test_interactive_exits_cleanly_on_eof():
 
     run_interactive(input_func=no_input, output_func=output.append)
     assert "Goodbye." in "\n".join(output)
+
+def test_interactive_matter_name_is_required_and_reprompts():
+    text = run_scripted(["1", "", "M", "", "", "", "0"])
+
+    assert "Error: Matter name is required" in text
+    assert "Created hourly matter #1." in text
+
+
+def test_interactive_option_4_updates_a_draft_entry():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-01-01", "60", "Work",
+            "6", "1", "n",
+            "4", "1", "y", "", "2", "", "30", "",
+            "5", "1", "2026-01-02",
+            "10",
+            "0",
+        ]
+    )
+
+    assert "This entry is used by the draft for M." in text
+    assert "Modified time entry; old entry replaced." in text
+    assert "total=125.00" in text
+
+
+def test_interactive_option_7_displays_full_draft_labels():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-01-01", "60", "Work",
+            "6", "1", "n",
+            "7", "1", "0",
+            "0",
+        ]
+    )
+
+    assert "Worker name: Dana" in text
+    assert "Role: Partner" in text
+    assert "Matter name: M" in text
+    assert "Work date: 2026-01-01" in text
+    assert "Time: 60 min (1.0 h)" in text
+    assert "Description: Work" in text
+    assert "Discount: none" in text
+    assert "Subtotal: 400.00" in text
+    assert "Total: 400.00" in text

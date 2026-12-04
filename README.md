@@ -10,17 +10,38 @@ terminal with `main.py` or run a deterministic scripted scenario with
 
 ```powershell
 python main.py        # interactive terminal flow
-python secondmain.py  # 12 self-checking scripted cases
+python secondmain.py  # 13 self-checking scripted cases
 python -m pytest -q   # run the test suite
 ```
 
 `main.py` is a menu-driven terminal program. It prompts for matters, time
-entries, invoices, discounts, finalization, voiding, and discarding. Invalid
-input prints a clear error and re-prompts the same field. A draft with entries
-is only discarded after the preview is shown and the user answers `y` at the
-terminal. `Ctrl+C` or EOF exits cleanly. `secondmain.py` needs no input; it
-runs 12 scripted cases with PASS/FAIL checks, prints a summary, and exits with
-an error if any case fails.
+entries, free-entry corrections, draft invoices, discounts, replacements,
+finalization, voiding, and discarding. Invalid input prints a clear error and
+re-prompts the same field. A draft with entries is only discarded after the
+preview is shown and the user answers `y` at the terminal. `Ctrl+C` or EOF exits
+cleanly. `secondmain.py` needs no input; it runs 13 scripted cases with PASS/FAIL
+checks, prints a summary, and exits with an error if any case fails.
+
+## Terminal menu
+
+```text
+1) Create hourly matter
+2) Create flat-fee matter
+3) Record time entry
+4) Modify time entry          # free or draft-used entries
+5) Create invoice             # choose a draft and finalize it
+6) Create draft invoice       # exactly one entry; optional 0-100 discount
+7) Modify draft invoice       # discount + replace the single entry
+8) Void invoice
+9) Discard draft
+10) Show status
+0) Exit
+```
+
+A draft claims its one entry immediately. An entry already on a draft or on a
+finalized invoice cannot be used in another draft. Discarding a draft or voiding
+a finalized invoice releases its entry. Billed entries, meaning entries on a
+finalized non-voided invoice, are visible but locked until the invoice is voided.
 
 ## Project layout
 
@@ -42,7 +63,7 @@ billing/
   invoice.py           # Invoice
   registry.py          # BillingRegistry
   cli.py               # interactive terminal flow and parsers
-  demo.py              # 12 self-checking scripted cases
+  demo.py              # 13 self-checking scripted cases
 main.py                # interactive entry point
 secondmain.py          # scripted-demo entry point
 test_billing.py        # domain tests
@@ -62,7 +83,7 @@ from decimal import Decimal
 from billing import BillingRegistry, Matter, MatterKind, Role, TimeEntry
 
 registry = BillingRegistry()
-matter = Matter(MatterKind.HOURLY)
+matter = Matter(MatterKind.HOURLY, "Smith v. Jones")
 work = TimeEntry("Dana", Role.PARTNER, matter, date(2026, 6, 1), 7, "Draft motion")
 
 invoice = registry.create_invoice(matter)
@@ -85,8 +106,8 @@ print(invoice.total)            # 72.00
 - `Invoice` covers exactly one matter. It is a draft until finalized, then
   immutable except for voiding. Finalization stores a frozen snapshot of every
   billed line and the invoice totals.
-- `BillingRegistry` owns entry claims, invoices, discard previews, and per-year
-  invoice counters. It is the only thing allowed to mutate invoice membership.
+- `BillingRegistry` owns active-entry claims, invoices, discard previews, and
+  per-year invoice counters. A draft claims its entry immediately.
 - `BilledLine`, `DiscardToken`, and `DiscardPreview` are small immutable value
   objects.
 
@@ -128,6 +149,12 @@ The spec gives the worker only a name and role. **Decision: no `Person` class.**
 Name and role live on the immutable `TimeEntry`. A `Person` class is the natural
 next step only if work needs to be looked up or grouped by person.
 
+### Matter names
+
+**Decision: every matter must have a non-empty name.** The name is trimmed and
+stored; blank or whitespace-only names are rejected in both the domain and the
+terminal flow. This makes drafts and status output unambiguous.
+
 ### Roles and rates
 
 Defaults are Partner $400, Associate $250, and Paralegal $120. A matter override
@@ -155,10 +182,16 @@ date.** No due date is added because the spec does not ask for one.
 
 ### Failed finalization
 
-**Decision: validate everything first, then issue the number, then freeze the
-invoice.** A failed finalization (empty hourly invoice or a duplicate finalized
-flat-fee invoice) changes nothing and consumes no number. In-memory number
-issuance cannot fail, so the number is effectively the commit point.
+**Decision: validate everything first, then issue the number, then claim and
+freeze the invoice.** Finalization is refused when:
+
+- the invoice has no entries (hourly and flat-fee alike),
+- one of its entries is already billed on a finalized non-voided invoice, or
+- a flat-fee matter already has a finalized non-voided invoice.
+
+A refused finalization changes nothing, claims nothing, and consumes no number;
+the draft stays in the draft list. In-memory number issuance cannot fail, so the
+number is effectively the commit point.
 
 ### Flat-fee uniqueness
 
@@ -171,9 +204,10 @@ other. Voiding the finalized invoice releases the matter for a new invoice.
 
 ### Empty invoices
 
-**Decision: an hourly invoice needs at least one entry to finalize.** A flat-fee
-invoice may finalize with zero entries because the fee is owed regardless of
-recorded time.
+**Decision: every invoice needs at least one entry to finalize, hourly and
+flat-fee alike.** Zero-entry flat-fee invoicing is not allowed. The terminal flow
+creates every draft from exactly one entry, so empty drafts cannot be created
+through the UI; the domain also refuses to finalize one.
 
 ### Flat-fee discounts
 
@@ -182,18 +216,34 @@ invoice's subtotal. A 100% discount is valid and produces a zero total.
 
 ### One active invoice per entry
 
-**Decision: the registry owns an `entry_id -> invoice` claim map.** Adding an
-entry requires the invoice to be a draft, the entry to belong to the same matter,
-and the entry to be unclaimed. Voiding or discarding an invoice releases its
-claims. Because `TimeEntry` is immutable, the claim cannot live on the entry
-itself; a shared authority is required.
+**Decision: a draft claims its one entry immediately.** An entry that is already
+on a draft or a finalized invoice cannot be added to another draft. The registry
+keeps an `entry_id -> active invoice` claim map covering both drafts and
+finalized invoices. Discarding a draft or voiding a finalized invoice releases
+its claim. This enforces “one active invoice per entry.”
 
 ### Editing entries
 
-**Decision: time entries are immutable.** Correcting an entry means removing it
-from a draft invoice and adding a newly created entry. This makes finalized
-invoices structurally unable to change through the entry API. Removing an entry
-from a draft releases it for another invoice.
+**Decision: time entries are immutable; corrections create a new entry.**
+
+- **Option 4 — modify time entry:** can edit a free entry or an entry currently
+  on a draft. Draft-used entries are marked, and the user must confirm because
+  the draft will be updated in place. Worker, role, minutes, date, and
+  description may change; the matter stays fixed. The old entry is removed
+  everywhere and replaced by the new entry; the draft keeps its matter and
+  discount and claims the new entry.
+- **Option 7 — modify draft invoice:** replaces the draft’s single entry with a
+  new one, then saves a new draft object and removes the old draft. Worker, role,
+  and minutes change; date, description, and matter stay fixed. The old entry is
+  removed everywhere and the new entry is claimed by the new draft.
+
+Billed entries cannot be modified or replaced. Voiding the finalized invoice
+frees its entries for modification, replacement, and re-billing.
+
+### Displaying a draft
+
+A selected draft is shown with labeled fields: worker name, role, matter name,
+work date, time in minutes and hours, description, discount, subtotal, and total.
 
 ### Finalized immutability and rate changes
 
@@ -208,11 +258,12 @@ snapshot for the record, and cannot be finalized again.
 Voiding a draft is deliberately rejected. **Decision: an empty draft can be
 discarded directly; a draft with entries cannot.** Discarding a non-empty draft
 requires `preview_discard()` followed by `commit_discard(token)`. The preview is
-non-mutating and shows the entries that would be released. If the draft changes
-between preview and commit, the commit raises `StaleDiscardPreview` and the token
-is consumed, so the user must preview again. Tokens are single-use. No operation
-auto-discards a draft or silently releases its entries. Discarding never deletes
-`TimeEntry` objects; it only releases their claims, so they remain usable.
+non-mutating and shows the entries that would be removed from the draft. If the
+draft changes between preview and commit, the commit raises
+`StaleDiscardPreview` and the token is consumed, so the user must preview again.
+Tokens are single-use. No operation auto-discards a draft. Discarding releases
+the draft’s claim on its entry; the `TimeEntry` object itself is not deleted and
+can be used in a new draft or modified through option 4.
 
 ### No database, no graphical UI
 

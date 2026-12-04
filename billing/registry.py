@@ -34,7 +34,19 @@ class BillingRegistry:
 
     @property
     def claimed_entry_ids(self):
+        """Entries locked by an active draft or finalized invoice."""
         return frozenset(self._claims)
+
+    @property
+    def draft_entry_ids(self):
+        result = set()
+        for invoice in self._invoices:
+            if invoice.status is InvoiceStatus.DRAFT:
+                result.update(entry.id for entry in invoice.entries)
+        return frozenset(result)
+
+    def owner_for(self, entry):
+        return self._claims.get(entry.id)
 
     def create_invoice(self, matter):
         if not isinstance(matter, Matter):
@@ -52,9 +64,9 @@ class BillingRegistry:
             raise BillingRuleError(
                 "A time entry can only be added to an invoice for its own matter"
             )
-        owner = self._claims.get(entry.id)
-        if owner is invoice:
+        if any(item.id == entry.id for item in invoice._entries):
             raise BillingRuleError("That time entry is already on this invoice")
+        owner = self._claims.get(entry.id)
         if owner is not None:
             raise BillingRuleError(
                 "That time entry is already on another active invoice"
@@ -70,10 +82,36 @@ class BillingRegistry:
             raise ValidationError(
                 "Only a TimeEntry can be removed from an invoice"
             )
-        if self._claims.get(entry.id) is not invoice:
+        if not any(item.id == entry.id for item in invoice._entries):
             raise BillingRuleError("That time entry is not on this invoice")
-        del self._claims[entry.id]
+        if self._claims.get(entry.id) is invoice:
+            del self._claims[entry.id]
         invoice._entries.remove(entry)
+        return invoice
+
+    def replace_entry(self, invoice, old_entry, new_entry):
+        """Replace one draft entry in place, transferring the claim."""
+        self._validate_invoice(invoice)
+        invoice._assert_draft()
+        if not isinstance(new_entry, TimeEntry):
+            raise ValidationError("A replacement must be a TimeEntry")
+        if not any(item.id == old_entry.id for item in invoice._entries):
+            raise BillingRuleError("That entry is not on this draft")
+        if new_entry.matter is not invoice.matter:
+            raise BillingRuleError(
+                "A replacement entry must belong to the same matter"
+            )
+        owner = self._claims.get(new_entry.id)
+        if owner is not None:
+            raise BillingRuleError(
+                "That replacement entry is already on another active invoice"
+            )
+        if self._claims.get(old_entry.id) is not invoice:
+            raise BillingRuleError("That entry is not claimed by this draft")
+        del self._claims[old_entry.id]
+        invoice._entries.remove(old_entry)
+        self._claims[new_entry.id] = invoice
+        invoice._entries.append(new_entry)
         return invoice
 
     def finalize(self, invoice, on=None):
@@ -82,12 +120,20 @@ class BillingRegistry:
         if on is None:
             on = date.today()
         on = _date_value(on, "Finalization date")
-        if invoice.matter.kind is MatterKind.HOURLY and not invoice._entries:
+
+        if not invoice._entries:
             raise BillingRuleError(
-                "An hourly invoice must have at least one time entry"
+                "An invoice must have at least one time entry"
             )
         if invoice.matter.kind is MatterKind.FLAT_FEE:
             self._ensure_flat_fee_is_unbilled(invoice)
+        for entry in invoice._entries:
+            if self._claims.get(entry.id) is not invoice:
+                raise BillingRuleError(
+                    f"Time entry '{entry.description}' is already billed on "
+                    "another invoice"
+                )
+
         lines = tuple(invoice._build_line(entry) for entry in invoice._entries)
         if invoice.matter.kind is MatterKind.FLAT_FEE:
             subtotal = invoice.matter.flat_fee
@@ -110,6 +156,54 @@ class BillingRegistry:
         self._release_claims(invoice)
         invoice._mark_voided()
         return invoice
+
+    def replace_draft(self, invoice, entries, discount):
+        """Create a new draft with the given entries/discount, replacing old."""
+        self._validate_invoice(invoice)
+        invoice._assert_draft()
+        entries = tuple(entries)
+        if not entries:
+            raise BillingRuleError(
+                "A draft must have at least one time entry"
+            )
+        for entry in entries:
+            if not isinstance(entry, TimeEntry):
+                raise ValidationError("A draft entry must be a TimeEntry")
+            if entry.matter is not invoice.matter:
+                raise BillingRuleError(
+                    "A draft entry must belong to the same matter"
+                )
+            owner = self._claims.get(entry.id)
+            if owner is not None and owner is not invoice:
+                raise BillingRuleError(
+                    "That time entry is already on another active invoice"
+                )
+
+        replacement = Invoice(invoice.matter, self)
+        self._invoices.append(replacement)
+        moved = []
+        try:
+            for entry in entries:
+                if self._claims.get(entry.id) is invoice:
+                    del self._claims[entry.id]
+                    moved.append(entry.id)
+                self._claims[entry.id] = replacement
+                replacement._entries.append(entry)
+            replacement.set_discount(discount)
+        except Exception:
+            for entry in replacement._entries:
+                if self._claims.get(entry.id) is replacement:
+                    del self._claims[entry.id]
+            for entry_id in moved:
+                self._claims[entry_id] = invoice
+            replacement._mark_discarded()
+            self._invoices.remove(replacement)
+            raise
+
+        self._release_claims(invoice)
+        invoice._mark_discarded()
+        self._invoices.remove(invoice)
+        return replacement
 
     def discard(self, invoice):
         self._validate_invoice(invoice)
