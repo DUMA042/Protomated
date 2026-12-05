@@ -111,10 +111,10 @@ def test_interactive_happy_path():
     assert "Created hourly matter #1." in text
     assert "Recorded time entry #1." in text
     assert "Created draft invoice for Acme." in text
-    assert (
-        "Finalized INV-2026-0001: subtotal=400.00 "
-        "discount=40.00 total=360.00"
-    ) in text
+    assert "Finalized INV-2026-0001." in text
+    assert "Subtotal: 400.00" in text
+    assert "Discount: 10% (-40.00)" in text
+    assert "Total: 360.00" in text
     assert "billed: INV-2026-0001" in text
     assert "Goodbye." in text
 
@@ -163,10 +163,7 @@ def test_interactive_billed_entry_cannot_be_selected_for_a_draft():
         ]
     )
 
-    assert (
-        "Error: That entry is already used in an active invoice and cannot be "
-        "selected"
-    ) in text
+    assert "Error: Only free entries can be selected" in text
     assert "billed: INV-2026-0001" in text
     assert "draft: M" in text
 
@@ -177,7 +174,7 @@ def test_interactive_modify_draft_replaces_entry_and_saves_new_draft():
             "1", "M", "", "", "",
             "3", "1", "Dana", "1", "2026-01-01", "60", "Work",
             "6", "1", "n",
-            "7", "1", "3", "", "2", "30", "4",
+            "7", "1", "3", "1", "", "2", "30", "", "", "6",
             "5", "1", "2026-01-02",
             "10",
             "0",
@@ -186,9 +183,9 @@ def test_interactive_modify_draft_replaces_entry_and_saves_new_draft():
 
     assert "Entry replacement staged." in text
     assert "Saved new draft for M." in text
-    assert "Finalized INV-2026-0001" in text
-    assert "total=125.00" in text
-    assert "free" in text
+    assert "Finalized INV-2026-0001." in text
+    assert "Total: 125.00" in text
+    assert "billed: INV-2026-0001" in text
 
 
 def test_interactive_entry_on_a_draft_cannot_join_another_draft():
@@ -204,10 +201,7 @@ def test_interactive_entry_on_a_draft_cannot_join_another_draft():
         ]
     )
 
-    assert (
-        "Error: That entry is already used in an active invoice and cannot be "
-        "selected"
-    ) in text
+    assert "Error: Only free entries can be selected" in text
     assert "draft: M" in text
 
 
@@ -294,7 +288,7 @@ def test_interactive_option_4_updates_a_draft_entry():
 
     assert "This entry is used by the draft for M." in text
     assert "Modified time entry; old entry replaced." in text
-    assert "total=125.00" in text
+    assert "Total: 125.00" in text
 
 
 def test_interactive_option_7_displays_full_draft_labels():
@@ -308,12 +302,89 @@ def test_interactive_option_7_displays_full_draft_labels():
         ]
     )
 
-    assert "Worker name: Dana" in text
-    assert "Role: Partner" in text
-    assert "Matter name: M" in text
-    assert "Work date: 2026-01-01" in text
-    assert "Time: 60 min (1.0 h)" in text
-    assert "Description: Work" in text
+    assert "Draft invoice - Matter: M" in text
+    assert (
+        "Worker: Dana | Role: Partner | Date: 2026-01-01 | "
+        "Minutes: 60 | Description: Work"
+    ) in text
     assert "Discount: none" in text
     assert "Subtotal: 400.00" in text
     assert "Total: 400.00" in text
+
+def test_interactive_creates_multi_entry_draft():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-01-01", "60", "First",
+            "3", "1", "Riley", "2", "2026-01-01", "30", "Second",
+            "6", "1,2", "y", "10",
+            "5", "1", "2026-01-02",
+            "10",
+            "0",
+        ]
+    )
+
+    assert "Created draft invoice for M." in text
+    assert (
+        "Worker: Dana | Role: Partner | Date: 2026-01-01 | "
+        "Minutes: 60 | Description: First"
+    ) in text
+    assert (
+        "Worker: Riley | Role: Associate | Date: 2026-01-01 | "
+        "Minutes: 30 | Description: Second"
+    ) in text
+    assert "Subtotal: 525.00" in text
+    assert "Discount: 10% (-52.50)" in text
+    assert "Total: 472.50" in text
+    assert "INV-2026-0001" in text
+    assert "finalized" in text
+    assert "Matter: M" in text
+
+
+def test_interactive_modify_draft_adds_and_removes_entries():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-01-01", "60", "First",
+            "3", "1", "Riley", "2", "2026-01-01", "30", "Second",
+            "3", "1", "Sam", "3", "2026-01-01", "6", "Third",
+            "6", "1", "n",
+            "7", "1", "4", "1,2", "5", "1", "6",
+            "5", "1", "2026-01-02",
+            "10",
+            "0",
+        ]
+    )
+
+    assert "Entries added to the staged draft." in text
+    assert "Entries removed from the staged draft." in text
+    assert "Saved new draft for M." in text
+    assert "Subtotal: 137.00" in text
+    assert "Total: 137.00" in text
+    assert "INV-2026-0001" in text
+    assert "finalized" in text
+    assert "Matter: M" in text
+
+def test_interactive_void_releases_entries_for_modification_and_rebill():
+    text = run_scripted(
+        [
+            "1", "M", "", "", "",
+            "3", "1", "Dana", "1", "2026-01-01", "60", "First",
+            "3", "1", "Riley", "2", "2026-01-01", "30", "Second",
+            "6", "1,2", "n",
+            "5", "1", "2026-01-02",
+            "8", "1",
+            "4", "1", "", "2", "", "30", "",
+            "6", "1,2", "n",
+            "5", "1", "2026-01-03",
+            "10",
+            "0",
+        ]
+    )
+
+    assert "Finalized INV-2026-0001." in text
+    assert "Voided INV-2026-0001; entries released." in text
+    assert "Modified time entry; old entry replaced." in text
+    assert "Finalized INV-2026-0002." in text
+    assert "Total: 250.00" in text
+    assert "billed: INV-2026-0002" in text

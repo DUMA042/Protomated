@@ -30,18 +30,19 @@ checks, prints a summary, and exits with an error if any case fails.
 3) Record time entry
 4) Modify time entry          # free or draft-used entries
 5) Create invoice             # choose a draft and finalize it
-6) Create draft invoice       # exactly one entry; optional 0-100 discount
-7) Modify draft invoice       # discount + replace the single entry
+6) Create draft invoice       # one or more same-matter entries; optional 0-100 discount
+7) Modify draft invoice       # discount, add/remove entries, replace an entry
 8) Void invoice
 9) Discard draft
 10) Show status
 0) Exit
 ```
 
-A draft claims its one entry immediately. An entry already on a draft or on a
-finalized invoice cannot be used in another draft. Discarding a draft or voiding
-a finalized invoice releases its entry. Billed entries, meaning entries on a
-finalized non-voided invoice, are visible but locked until the invoice is voided.
+A draft claims each of its entries immediately. An invoice may contain one or
+more entries from the same matter, but each entry can be on only one active
+invoice. Discarding a draft or voiding a finalized invoice releases all of its
+entries. Billed entries, meaning entries on a finalized non-voided invoice, are
+visible but locked until the invoice is voided.
 
 ## Project layout
 
@@ -107,7 +108,7 @@ print(invoice.total)            # 72.00
   immutable except for voiding. Finalization stores a frozen snapshot of every
   billed line and the invoice totals.
 - `BillingRegistry` owns active-entry claims, invoices, discard previews, and
-  per-year invoice counters. A draft claims its entry immediately.
+  per-year invoice counters. A draft claims each of its entries immediately.
 - `BilledLine`, `DiscardToken`, and `DiscardPreview` are small immutable value
   objects.
 
@@ -206,7 +207,7 @@ other. Voiding the finalized invoice releases the matter for a new invoice.
 
 **Decision: every invoice needs at least one entry to finalize, hourly and
 flat-fee alike.** Zero-entry flat-fee invoicing is not allowed. The terminal flow
-creates every draft from exactly one entry, so empty drafts cannot be created
+creates drafts from one or more entries, so empty drafts cannot be created
 through the UI; the domain also refuses to finalize one.
 
 ### Flat-fee discounts
@@ -216,11 +217,12 @@ invoice's subtotal. A 100% discount is valid and produces a zero total.
 
 ### One active invoice per entry
 
-**Decision: a draft claims its one entry immediately.** An entry that is already
-on a draft or a finalized invoice cannot be added to another draft. The registry
-keeps an `entry_id -> active invoice` claim map covering both drafts and
+**Decision: a draft claims each of its entries immediately.** An entry that is
+already on a draft or a finalized invoice cannot be added to another draft. The
+registry keeps an `entry_id -> active invoice` claim map covering both drafts and
 finalized invoices. Discarding a draft or voiding a finalized invoice releases
-its claim. This enforces “one active invoice per entry.”
+all of its claims. This enforces “one active invoice per entry,” while allowing
+an invoice to hold multiple entries from one matter.
 
 ### Editing entries
 
@@ -232,18 +234,21 @@ its claim. This enforces “one active invoice per entry.”
   description may change; the matter stays fixed. The old entry is removed
   everywhere and replaced by the new entry; the draft keeps its matter and
   discount and claims the new entry.
-- **Option 7 — modify draft invoice:** replaces the draft’s single entry with a
-  new one, then saves a new draft object and removes the old draft. Worker, role,
-  and minutes change; date, description, and matter stay fixed. The old entry is
-  removed everywhere and the new entry is claimed by the new draft.
+- **Option 7 — modify draft invoice:** shows every entry and allows changing the
+  discount, adding free same-matter entries, removing entries, and replacing a
+  selected entry. A replacement may change worker, role, minutes, date, and
+  description; matter stays fixed. Saving creates a new draft object, removes
+  the old draft, transfers claims for kept entries, frees removed entries, and
+  claims new entries.
 
 Billed entries cannot be modified or replaced. Voiding the finalized invoice
 frees its entries for modification, replacement, and re-billing.
 
-### Displaying a draft
+### Displaying an invoice
 
-A selected draft is shown with labeled fields: worker name, role, matter name,
-work date, time in minutes and hours, description, discount, subtotal, and total.
+Drafts, finalized invoices, and voided invoices show the matter name, every entry
+with worker, role, work date, minutes, and description, plus the subtotal, the
+discount amount if any, and the final total.
 
 ### Finalized immutability and rate changes
 
@@ -262,8 +267,8 @@ non-mutating and shows the entries that would be removed from the draft. If the
 draft changes between preview and commit, the commit raises
 `StaleDiscardPreview` and the token is consumed, so the user must preview again.
 Tokens are single-use. No operation auto-discards a draft. Discarding releases
-the draft’s claim on its entry; the `TimeEntry` object itself is not deleted and
-can be used in a new draft or modified through option 4.
+the draft’s claims on its entries; the `TimeEntry` objects themselves are not
+deleted and can be used in a new draft or modified through option 4.
 
 ### No database, no graphical UI
 
