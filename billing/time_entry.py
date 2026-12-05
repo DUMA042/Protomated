@@ -20,6 +20,7 @@ class TimeEntry:
     description: str
     id: str = field(default_factory=lambda: uuid4().hex)
 
+    # Validate and normalize entry fields.
     def __post_init__(self):
         if not isinstance(self.worker, str) or not self.worker.strip():
             raise ValidationError("Worker name is required")
@@ -34,6 +35,7 @@ class TimeEntry:
         object.__setattr__(self, "description", _description(self.description))
 
     @property
+    # Round minutes up to 6-minute blocks.
     def blocks(self):
         return (self.minutes + 5) // 6
 

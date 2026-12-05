@@ -7,6 +7,7 @@ from .validators import _money, _role
 
 
 class Matter:
+    # Validate matter kind, name, fee, and overrides.
     def __init__(self, kind, name, *, flat_fee=None, rate_overrides=None):
         if not isinstance(kind, MatterKind):
             raise ValidationError(f"Unknown matter kind: {kind!r}")
@@ -43,6 +44,7 @@ class Matter:
             rate, f"Rate override for {role.value}", positive=True
         )
 
+    # Use the override or fall back to the default rate.
     def rate_for(self, role):
         role = _role(role)
         return self._overrides.get(role, DEFAULT_RATES[role])

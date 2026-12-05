@@ -52,6 +52,7 @@ class Invoice:
         return tuple(self._entries)
 
     @property
+    # Use frozen lines when finalized, otherwise compute live.
     def line_items(self):
         if self._lines is not None:
             return self._lines
@@ -60,6 +61,7 @@ class Invoice:
         return tuple(self._build_line(entry) for entry in self._entries)
 
     @property
+    # Sum rounded hourly lines; flat fee uses the fee.
     def subtotal(self):
         if self._lines is not None:
             return self._subtotal
@@ -114,6 +116,7 @@ class Invoice:
         if self._status is not InvoiceStatus.FINALIZED:
             raise BillingRuleError("Only a finalized invoice can be voided")
 
+    # Apply per-entry time and per-line cent rounding.
     def _build_line(self, entry):
         if self._matter.kind is MatterKind.FLAT_FEE:
             rate = amount = None
@@ -132,6 +135,7 @@ class Invoice:
             amount,
         )
 
+    # Round the discount from the rounded subtotal.
     def _calc_discount(self, subtotal):
         if self._discount is None:
             return D0
@@ -139,6 +143,7 @@ class Invoice:
             CENT, ROUND_HALF_UP
         )
 
+    # Freeze lines, totals, number, and date.
     def _apply_finalization(
         self, number, on, lines, subtotal, discount_amount, total
     ):

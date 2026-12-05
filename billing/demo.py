@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 from enum import Enum
 
+from .constants import CENT
 from .errors import (
     BillingRuleError,
     DiscardConfirmationRequired,
@@ -20,6 +21,10 @@ from .role import Role
 from .time_entry import TimeEntry
 
 D = Decimal
+
+
+def _usd(value):
+    return f"USD {value.quantize(CENT):.2f}"
 
 
 def _pretty(value):
@@ -125,8 +130,8 @@ def _case_hourly_happy_path(r):
     invoice.finalize(on=date(2026, 6, 2))
 
     r.output(
-        f"  {invoice.number}: subtotal={invoice.subtotal} "
-        f"discount={invoice.discount_amount} total={invoice.total}"
+        f"  {invoice.number}: subtotal={_usd(invoice.subtotal)} "
+        f"discount={_usd(invoice.discount_amount)} total={_usd(invoice.total)}"
     )
     r.check("Partner blocks", partner.blocks, 10)
     r.check("Associate blocks", associate.blocks, 2)
@@ -616,6 +621,7 @@ CASES = [
 ]
 
 
+# Run all self-checking demo cases.
 def run_demo(output_func=print):
     output_func("=== Harbor & Finch scripted billing cases ===")
     runner = _CaseRunner(output_func)

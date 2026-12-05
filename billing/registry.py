@@ -55,6 +55,7 @@ class BillingRegistry:
         self._invoices.append(invoice)
         return invoice
 
+    # Claim a free entry for this draft.
     def add_entry(self, invoice, entry):
         self._validate_invoice(invoice)
         if not isinstance(entry, TimeEntry):
@@ -75,6 +76,7 @@ class BillingRegistry:
         invoice._entries.append(entry)
         return invoice
 
+    # Release an entry from this draft.
     def remove_entry(self, invoice, entry):
         self._validate_invoice(invoice)
         invoice._assert_draft()
@@ -89,6 +91,7 @@ class BillingRegistry:
         invoice._entries.remove(entry)
         return invoice
 
+    # Replace one draft entry and transfer its claim.
     def replace_entry(self, invoice, old_entry, new_entry):
         """Replace one draft entry in place, transferring the claim."""
         self._validate_invoice(invoice)
@@ -114,6 +117,7 @@ class BillingRegistry:
         invoice._entries.append(new_entry)
         return invoice
 
+    # Validate, number, claim, and freeze atomically.
     def finalize(self, invoice, on=None):
         self._validate_invoice(invoice)
         invoice._assert_draft()
@@ -150,6 +154,7 @@ class BillingRegistry:
         )
         return invoice
 
+    # Release claims and mark the invoice voided.
     def void(self, invoice):
         self._validate_invoice(invoice)
         invoice._require_finalized()
@@ -157,6 +162,7 @@ class BillingRegistry:
         invoice._mark_voided()
         return invoice
 
+    # Save edits as a new draft and transfer claims.
     def replace_draft(self, invoice, entries, discount):
         """Create a new draft with the given entries/discount, replacing old."""
         self._validate_invoice(invoice)
@@ -218,6 +224,7 @@ class BillingRegistry:
             )
         return self._discard_now(invoice)
 
+    # Preview what a confirmed discard would release.
     def preview_discard(self, invoice):
         self._validate_invoice(invoice)
         if invoice._status is not InvoiceStatus.DRAFT:
@@ -233,6 +240,7 @@ class BillingRegistry:
             token=token, invoice=invoice, entries=tuple(invoice._entries)
         )
 
+    # Confirm a discard with a single-use token.
     def commit_discard(self, token):
         if not isinstance(token, DiscardToken):
             raise UnknownDiscardToken(
@@ -283,6 +291,7 @@ class BillingRegistry:
             self._invoices.remove(invoice)
         return invoice
 
+    # Increment the per-year invoice sequence.
     def _next_number(self, year):
         sequence = self._counters.get(year, 0) + 1
         self._counters[year] = sequence

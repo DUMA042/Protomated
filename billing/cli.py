@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
+from .constants import CENT
 from .errors import BillingError, ValidationError
 from .invoice_status import InvoiceStatus
 from .matter import Matter
@@ -211,15 +212,17 @@ def _is_free(registry, entry):
     return registry.owner_for(entry) is None
 
 
+def _usd(value):
+    return f"USD {value.quantize(CENT):.2f}"
+
+
+# Print the full invoice with USD amounts.
 def _show_invoice(invoice, output_func):
     if invoice.number:
-        header = (
-            f"{invoice.number} - {invoice.status.value} - "
-            f"Matter: {invoice.matter.name}"
-        )
+        output_func(f"{invoice.number} ({invoice.status.value})")
     else:
-        header = f"Draft invoice - Matter: {invoice.matter.name}"
-    output_func(header)
+        output_func("Draft invoice")
+    output_func(f"  Matter name: {invoice.matter.name}")
     if invoice.finalized_on is not None:
         output_func(f"  Finalized: {invoice.finalized_on.isoformat()}")
     lines = invoice.line_items
@@ -227,20 +230,22 @@ def _show_invoice(invoice, output_func):
         output_func("  (no entries)")
     for index, line in enumerate(lines, 1):
         output_func(
-            f"  {index}) Worker: {line.worker} | Role: {line.role.value} | "
-            f"Date: {line.work_date.isoformat()} | Minutes: {line.minutes} | "
+            f"  {index}) Worker name: {line.worker} | Role: {line.role.value} | "
+            f"Date: {line.work_date.isoformat()} | "
+            f"Time: {line.minutes} min ({line.hours:.1f} h) | "
             f"Description: {line.description}"
         )
     discount = (
         "none"
         if invoice.discount is None
-        else f"{invoice.discount}% (-{invoice.discount_amount})"
+        else f"{invoice.discount}% (-{_usd(invoice.discount_amount)})"
     )
-    output_func(f"  Subtotal: {invoice.subtotal}")
+    output_func(f"  Subtotal: {_usd(invoice.subtotal)}")
     output_func(f"  Discount: {discount}")
-    output_func(f"  Total: {invoice.total}")
+    output_func(f"  Total: {_usd(invoice.total)}")
 
 
+# Show matters, entries, and full invoices.
 def _show_status(registry, matters, entries, output_func):
     output_func("Matters:")
     if not matters:
@@ -263,6 +268,7 @@ def _show_status(registry, matters, entries, output_func):
         _show_invoice(invoice, lambda text: output_func(f"  {text}"))
 
 
+# Collect and validate matter details.
 def _create_matter(registry, matters, kind, input_func, output_func):
     name = _ask(
         "Matter name: ",
@@ -298,6 +304,7 @@ def _create_matter(registry, matters, kind, input_func, output_func):
     output_func(f"Created {kind.value} matter #{len(matters)}.")
 
 
+# Collect and validate time-entry details.
 def _record_entry(registry, matters, entries, input_func, output_func):
     matter = _choose(
         "Matter number: ", matters, _matter_label, input_func, output_func
@@ -333,6 +340,7 @@ def _record_entry(registry, matters, entries, input_func, output_func):
     output_func(f"Recorded time entry #{len(entries)}.")
 
 
+# Replace an entry and update its draft if needed.
 def _modify_time_entry(registry, entries, input_func, output_func):
     if not entries:
         raise BillingError("No time entries exist; record one with option 3 first")
@@ -418,6 +426,7 @@ def _modify_time_entry(registry, entries, input_func, output_func):
     output_func("Modified time entry; old entry replaced.")
 
 
+# Show the draft, then finalize it.
 def _finalize_draft(registry, input_func, output_func):
     drafts = [
         invoice
@@ -464,6 +473,7 @@ def _parse_entry_numbers(text, count):
     return indices
 
 
+# Build a draft from selected same-matter entries.
 def _create_draft_invoice(registry, entries, input_func, output_func):
     if not entries:
         raise BillingError(
@@ -518,6 +528,7 @@ def _create_draft_invoice(registry, entries, input_func, output_func):
     _show_invoice(invoice, output_func)
 
 
+# Stage draft edits and save a replacement draft.
 def _modify_draft_invoice(registry, entries, input_func, output_func):
     drafts = [
         invoice
@@ -686,6 +697,7 @@ def _modify_draft_invoice(registry, entries, input_func, output_func):
             output_func("  Error: choose 0-6.")
 
 
+# Void a finalized invoice and release its entries.
 def _void(registry, input_func, output_func):
     finalized = [
         invoice
@@ -703,6 +715,7 @@ def _void(registry, input_func, output_func):
     output_func(f"Voided {invoice.number}; entries released.")
 
 
+# Discard a draft with confirmation when it has entries.
 def _discard(registry, input_func, output_func):
     drafts = [
         invoice
@@ -740,6 +753,7 @@ def _discard(registry, input_func, output_func):
     output_func("Discarded empty draft.")
 
 
+# Run the terminal menu loop.
 def run_interactive(input_func=input, output_func=print):
     registry = BillingRegistry()
     matters: list[Matter] = []

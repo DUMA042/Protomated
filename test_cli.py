@@ -112,9 +112,9 @@ def test_interactive_happy_path():
     assert "Recorded time entry #1." in text
     assert "Created draft invoice for Acme." in text
     assert "Finalized INV-2026-0001." in text
-    assert "Subtotal: 400.00" in text
-    assert "Discount: 10% (-40.00)" in text
-    assert "Total: 360.00" in text
+    assert "Subtotal: USD 400.00" in text
+    assert "Discount: 10% (-USD 40.00)" in text
+    assert "Total: USD 360.00" in text
     assert "billed: INV-2026-0001" in text
     assert "Goodbye." in text
 
@@ -184,7 +184,7 @@ def test_interactive_modify_draft_replaces_entry_and_saves_new_draft():
     assert "Entry replacement staged." in text
     assert "Saved new draft for M." in text
     assert "Finalized INV-2026-0001." in text
-    assert "Total: 125.00" in text
+    assert "Total: USD 125.00" in text
     assert "billed: INV-2026-0001" in text
 
 
@@ -288,7 +288,7 @@ def test_interactive_option_4_updates_a_draft_entry():
 
     assert "This entry is used by the draft for M." in text
     assert "Modified time entry; old entry replaced." in text
-    assert "Total: 125.00" in text
+    assert "Total: USD 125.00" in text
 
 
 def test_interactive_option_7_displays_full_draft_labels():
@@ -302,14 +302,14 @@ def test_interactive_option_7_displays_full_draft_labels():
         ]
     )
 
-    assert "Draft invoice - Matter: M" in text
+    assert "Matter name: M" in text
     assert (
-        "Worker: Dana | Role: Partner | Date: 2026-01-01 | "
-        "Minutes: 60 | Description: Work"
+        "Worker name: Dana | Role: Partner | Date: 2026-01-01 | "
+        "Time: 60 min (1.0 h) | Description: Work"
     ) in text
     assert "Discount: none" in text
-    assert "Subtotal: 400.00" in text
-    assert "Total: 400.00" in text
+    assert "Subtotal: USD 400.00" in text
+    assert "Total: USD 400.00" in text
 
 def test_interactive_creates_multi_entry_draft():
     text = run_scripted(
@@ -326,19 +326,19 @@ def test_interactive_creates_multi_entry_draft():
 
     assert "Created draft invoice for M." in text
     assert (
-        "Worker: Dana | Role: Partner | Date: 2026-01-01 | "
-        "Minutes: 60 | Description: First"
+        "Worker name: Dana | Role: Partner | Date: 2026-01-01 | "
+        "Time: 60 min (1.0 h) | Description: First"
     ) in text
     assert (
-        "Worker: Riley | Role: Associate | Date: 2026-01-01 | "
-        "Minutes: 30 | Description: Second"
+        "Worker name: Riley | Role: Associate | Date: 2026-01-01 | "
+        "Time: 30 min (0.5 h) | Description: Second"
     ) in text
-    assert "Subtotal: 525.00" in text
-    assert "Discount: 10% (-52.50)" in text
-    assert "Total: 472.50" in text
+    assert "Subtotal: USD 525.00" in text
+    assert "Discount: 10% (-USD 52.50)" in text
+    assert "Total: USD 472.50" in text
     assert "INV-2026-0001" in text
     assert "finalized" in text
-    assert "Matter: M" in text
+    assert "Matter name: M" in text
 
 
 def test_interactive_modify_draft_adds_and_removes_entries():
@@ -359,11 +359,11 @@ def test_interactive_modify_draft_adds_and_removes_entries():
     assert "Entries added to the staged draft." in text
     assert "Entries removed from the staged draft." in text
     assert "Saved new draft for M." in text
-    assert "Subtotal: 137.00" in text
-    assert "Total: 137.00" in text
+    assert "Subtotal: USD 137.00" in text
+    assert "Total: USD 137.00" in text
     assert "INV-2026-0001" in text
     assert "finalized" in text
-    assert "Matter: M" in text
+    assert "Matter name: M" in text
 
 def test_interactive_void_releases_entries_for_modification_and_rebill():
     text = run_scripted(
@@ -386,5 +386,5 @@ def test_interactive_void_releases_entries_for_modification_and_rebill():
     assert "Voided INV-2026-0001; entries released." in text
     assert "Modified time entry; old entry replaced." in text
     assert "Finalized INV-2026-0002." in text
-    assert "Total: 250.00" in text
+    assert "Total: USD 250.00" in text
     assert "billed: INV-2026-0002" in text
