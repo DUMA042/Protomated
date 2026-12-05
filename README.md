@@ -4,9 +4,10 @@ A small in-memory Python module for the fictional solo law firm. Standard
 library only; all money uses `Decimal`.
 
 ```powershell
-python main.py        # interactive terminal flow
-python secondmain.py  # 13 self-checking scripted cases
-python -m pytest -q   # test suite
+python main.py          # interactive terminal flow
+python secondmain.py    # 13 self-checking scripted cases
+python test_billing.py  # domain tests directly
+python -m pytest -q     # full test suite
 ```
 
 ## Design

@@ -104,12 +104,42 @@ def test_money_rounding_and_discount_reconciliation():
     assert invoice.total == D("0.00")
 
 
+def test_double_entry_total_rounds_and_sums():
+    registry = BillingRegistry()
+    matter = hourly(rate_overrides={Role.PARALEGAL: D("121.05")})
+    invoice = draft(registry, matter)
+    invoice.add_entry(entry(matter, minutes=1, role=Role.PARALEGAL))
+    invoice.add_entry(entry(matter, minutes=7, role=Role.PARTNER))
+
+    assert [line.amount for line in invoice.line_items] == [
+        D("12.11"),
+        D("80.00"),
+    ]
+    assert invoice.subtotal == D("92.11")
+
+    invoice.set_discount(D("5"))
+    assert invoice.discount_amount == D("4.61")
+    assert invoice.total == D("87.50")
+
+    invoice.finalize(on=date(2026, 1, 1))
+    assert invoice.number == "INV-2026-0001"
+    assert invoice.total == D("87.50")
+
+
 def test_minutes_validation():
     matter = hourly()
     with pytest.raises(ValidationError):
         entry(matter, minutes=0)
     with pytest.raises(ValidationError):
+        entry(matter, minutes=-1)
+    with pytest.raises(ValidationError):
         entry(matter, minutes=1.5)
+
+
+def test_one_minute_is_valid():
+    work = entry(hourly(), minutes=1)
+    assert work.blocks == 1
+    assert work.hours == D("0.1")
 
 
 def test_description_validation():
@@ -537,3 +567,7 @@ def test_happy_path():
 
     assert replacement.number == "INV-2026-0002"
     assert replacement.total == D("426.60")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
